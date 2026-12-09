@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Generate native Ara240 artifacts from a Qwen3-VL-4B floating-point checkpoint."""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent
+SDK = ROOT / "dv2"
+sys.path.insert(0, str(SDK / "utils/qwen3_vl_4b/vision_encoder"))
+from convert import checkpoint, export_onnx, extract_embeddings
+
+
+def load_config(path):
+    cfg = yaml.safe_load(path.read_text())
+    for key in ("model_dir", "model_repo", "original_model_repo", "onnx_model_repo", "out", "vision_out"):
+        if key in cfg:
+            cfg[key] = str((path.parent / Path(cfg[key]).expanduser()).resolve())
+    return cfg
+
+
+def split_files(cfg, vision_only=False, include_vision=True):
+    vision = Path(cfg["vision_out"]) / "vision/default_split/config_ara2.yaml"
+    if include_vision and not vision.is_file():
+        raise FileNotFoundError(vision)
+    if vision_only:
+        return [vision]
+    root = Path(cfg["out"]) / "llm"
+    paths = []
+    for prefix, sizes in (("prmpt_prc", cfg["prmpt_prc_sizes"]), ("tkn_gen", cfg["tkn_gen_sizes"])):
+        for size in sizes:
+            group = sorted((root / f"{prefix}_{size}").glob("split_*/config_ara2.yaml"))
+            # Precision can vary by layer. Every configured decoder needs one split.
+            expected = {f"split_{i}" for layers in cfg["weight_config"]["q_proj"].values() for i in layers}
+            if not expected or {path.parent.name for path in group} != expected:
+                raise FileNotFoundError(f"Incomplete {prefix}_{size} splits in {root}")
+            paths.extend(group)
+    heads = sorted(root.glob("lmhead*/split_*/config_ara2.yaml"))
+    if len(heads) != 1:
+        raise FileNotFoundError(f"Missing LM head splits in {root}")
+    return paths + heads + ([vision] if include_vision else [])
+
+
+def compile_split(path, license_key):
+    cfg = yaml.safe_load(path.read_text())
+    out = path.parent
+    net = cfg["network"]
+    quant = cfg["tools"]["analyzer"]
+    conf = SDK / "conf"
+    # SDK caffe2caffe forwards these already-converted Ara2 splits verbatim.
+    # Use the original network and weights, as its symlinks would.
+    network_file = Path(net["network_file"])
+    header = network_file.read_text()
+    if (not re.search(r"(?im)^is_converted:\s*true\s*$", header)
+            or not re.search(r'(?m)^platform_target:\s*"Ara2"\s*$', header)):
+        raise ValueError(f"Expected an SDK-converted Ara2 graph in {network_file}")
+    analy = out / "quantizer"
+    sched = out / "estimator"
+    assets = out / "assets"
+    cmds = [
+        [SDK / "bin/analyzer", "-p", network_file, "-m", net["model_file"],
+         "-t", net["dataset"]["quantize"], "-v", net["dataset"]["verify"], "-o", analy,
+         "-G", quant["scale_offset_adjust_file"], "-M", str(quant["qmode"]), "-w", "-u", "-f", "-g",
+         "-J", conf / "ara1_constraints.json"],
+        [SDK / "bin/estimator", "-c", conf / "cfg0_bringup.yaml", "-k", conf / "super_meta.json",
+         "-p", conf / "power_cfg1.json", *"-j -K -O 5 -m 16 -d -y -R 3 -T -s -q -P".split(),
+         "-i", analy / "params/convergence.bin", "-E", out / ".dryrun2/estimator/dv_optimization_error.log",
+         "-o", sched],
+        [SDK / "bin/emitter", "-a", analy, "-e", sched, "-c", conf / "cfg0_bringup.yaml",
+         "-b", conf / "kernel.lib", "-k", conf / "super_meta.json", "-v", conf / "vpu",
+         "-w", conf / "vpu/vpu_supermeta.json", "-s", "cnn.bin", "-S", SDK / "s7/lib",
+         "-M", SDK / "s7/conf/s7_supermeta.json", "-o", assets, "-i", analy, "-g", out / "vpu_codegen_out"],
+    ]
+    if quant.get("input_layer_types"):
+        cmds[0].extend(["-Z", quant["input_layer_types"]])
+    if license_key:
+        cmds[0].extend(["-K", license_key])
+    log_path = out / "dvrun.log"
+    print(f"Compiling {out} (log {log_path})", flush=True)
+    with log_path.open("w") as log:
+        for cmd in cmds:
+            result = subprocess.run(cmd, cwd=SDK / "bin",
+                                    stdout=log, stderr=subprocess.STDOUT,
+                                    env={**os.environ, "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python"})
+            if result.returncode:
+                raise RuntimeError(f"{cmd[0]} failed ({result.returncode}), see {log_path}")
+    if not (assets / "model.dvm").stat().st_size:
+        raise ValueError(f"Empty DVM in {assets}")
+
+
+def stitch(cfg, paths):
+    root = Path(cfg["out"]) / "llm"
+    assets = root / "assets"
+    rows = []
+    for path in paths:
+        split = path.parent
+        if split.parent.parent != root:
+            continue
+        if not (split / "assets/model.dvm").stat().st_size:
+            raise ValueError(f"Empty DVM for {split}")
+        group = split.parent.name
+        index = int(split.name.rsplit("_", 1)[1])
+        sizes = cfg["tkn_gen_sizes"] if group.startswith("lmhead") else [int(group.rsplit("_", 1)[1])]
+        for size in sizes:
+            rows.append((int(not group.startswith("prmpt_prc")), size, index, split / "assets"))
+    manifest = root / "all_dvms.txt"
+    manifest.write_text("".join(f"{kind},{size},{i},{folder}/\n" for kind, size, i, folder in sorted(rows)))
+    multi = cfg["rope"]["vl_rope_type"] == "MULTI_ROPE"
+    cmd = [SDK / "bin/llm_model_gen", "-o", root / "model.dvm", "-f", manifest,
+           "-c", assets / "model_gen.yaml", "-r", assets / "rope_table.bin",
+           "-e", assets / "embedding_table.bin", "-E", assets / "embedding_table_scale.bin",
+           "-p", "1", "-m", SDK / "s7/lib" / ("llava_multi_rope.bin" if multi else "llava_prompt_cache.bin"),
+           "-i", "5" if multi else "3"]
+    if cfg.get("unique_params"):
+        cmd.extend(["-U", str(cfg["unique_params"])])
+    with TemporaryDirectory(dir=root) as stage:
+        staged = Path(stage) / "model.dvm"
+        cmd[2] = staged
+        subprocess.run(cmd, cwd=root, check=True)
+        if not staged.stat().st_size:
+            raise ValueError("Empty stitched DVM")
+        for info in Path(stage).glob("model.dvm.*"):
+            info.replace(root / info.name)
+        staged.replace(root / staged.name)
+    print(root / "model.dvm")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", type=int, choices=range(1, 7), required=True,
+                        help="1 ONNX, 2 split+compile, 3 split, 4 compile splits, 5 vision+embeddings, 6 stitch")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--num_of_cores", type=int, default=1, help="Concurrent split builds (0 = CPU count)")
+    parser.add_argument("--skip-model-conversion", action="store_true", help="Reuse mode 1 output for mode 5")
+    args = parser.parse_args()
+    cfg = load_config(args.config.resolve())
+    # Keep SDK scratch files on the project volume. The shared /tmp is quota-limited.
+    scratch = Path(cfg["out"]) / ".tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    os.environ["TMPDIR"] = str(scratch)
+    if args.num_of_cores < 0 or cfg.get("num_mcs_shards", 1) != 1:
+        parser.error("Qwen3-VL requires one shard and a nonnegative worker count")
+    if args.skip_model_conversion and args.mode != 5:
+        parser.error("--skip-model-conversion applies to mode 5")
+    if args.mode in (1, 5):
+        model, out = Path(cfg["model_dir"]), Path(cfg["out"])
+        checkpoint(model)
+        if cfg.get("quantization") != "float" or cfg.get("specd_size", 1) not in (1, 4):
+            parser.error("Use float checkpoint and specd_size 1 or 4")
+        if cfg.get("multimodal_standard_compilation", True) is not True:
+            parser.error("Qwen3-VL requires multimodal_standard_compilation")
+        out.mkdir(parents=True, exist_ok=True)
+        if args.mode == 5:
+            extract_embeddings(model, out)
+        if not args.skip_model_conversion:
+            export_onnx(model, out, cfg)
+        if args.mode == 1:
+            return
+        cfg = load_config(out / "kinara_run_config.yaml")
+        if Path(cfg["original_model_repo"]) != model:
+            raise ValueError("Run config and checkpoint do not match")
+    checkpoint(Path(cfg["model_repo"]))
+    if args.mode in (2, 3, 5):
+        # Caffe's generated protobuf files require the Python runtime. Isolate
+        # this setting and the large ONNX graph from the export process.
+        split_config = out / "kinara_run_config.yaml" if args.mode == 5 else args.config.resolve()
+        command = [sys.executable, SDK / "utils/qwen3_vl_4b/vision_encoder/convert.py", split_config]
+        if args.mode == 5:
+            command.append("--vision-only")
+        subprocess.run(command, env={**os.environ, "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python"}, check=True)
+    paths = split_files(cfg, vision_only=args.mode == 5, include_vision=args.mode != 6)
+    if args.mode == 3:
+        print(f"Generated {len(paths)} split configurations")
+        return
+    if args.mode != 6:
+        with ThreadPoolExecutor(max_workers=args.num_of_cores or os.cpu_count()) as pool:
+            jobs = [pool.submit(compile_split, path, cfg.get("license_key")) for path in paths]
+            try:
+                for job in as_completed(jobs):
+                    job.result()
+            except BaseException:
+                for job in jobs:
+                    job.cancel()
+                raise
+    if args.mode == 5:
+        print(paths[0].parent / "assets/model.dvm")
+    else:
+        stitch(cfg, paths)
+
+
+if __name__ == "__main__":
+    local_paths = [str(SDK / "python"), str(SDK / "python/caffe/proto"), str(SDK / "utils/llm_compiler")]
+    sys.path.extend(local_paths)
+    os.environ["PYTHONPATH"] = os.pathsep.join(local_paths + [os.environ.get("PYTHONPATH", "")])
+    os.environ.setdefault("USE_TF", "0")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    main()
+

@@ -1,0 +1,62 @@
+device: cuda
+evaluation:
+    no_quantization: false
+    tasks:
+        mmlu:
+            num_fewshot: 5
+        arc_challenge: null
+        arc_easy: null
+        boolq: null
+        csqa: null
+        hellaswag: null
+        openbookqa: null
+        piqa: null
+        siqa: null
+        winogrande: null
+        gsm8k:
+            num_fewshot: 5
+output_dir: output/quarot_gptq
+quantization:
+    outlier_reduction:
+        algorithm: QuaRot
+        online: false
+    pipeline:
+        - outlier_reduction
+        - ptq
+    ptq:
+        algorithm: Gptq
+        dataset_name: wikitext
+        num_samples: 64
+w_qconfig:
+    language:
+        n_bits: 4
+        group_size: 64
+        offset_enabled: true
+        is_two_power: false
+        bit_options:
+            - 2
+            - 3
+            - 4
+    vision:
+        n_bits: 8
+        group_size: null
+        offset_enabled: false
+        is_two_power: false
+        bit_options:
+            - 4
+            - 8
+a_qconfig:
+    language:
+        n_bits: 8
+        group_size: 64
+        offset_enabled: false
+        is_two_power: true
+        bit_options:
+            - 8
+    vision:
+        n_bits: 8
+        group_size: 64
+        offset_enabled: false
+        is_two_power: true
+        bit_options:
+            - 8

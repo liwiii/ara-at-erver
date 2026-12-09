@@ -1,0 +1,63 @@
+device: cuda
+evaluation:
+    no_quantization: false
+    # Qwen3-VL is thinking-capable. When true (the default), the sample outputs
+    # are split into THINKING / RESPONSE blocks (saved under each prompt in
+    # sanity_check.json). Set false to report the raw output verbatim.
+    enable_thinking: true
+    think_end_token: "</think>"
+    # Image used for the 6 VLM prompts. When unset, the bundled Qwen-VL demo
+    # URL is used; an unreachable source falls back to a synthetic image so the
+    # check never hard-fails. Point this at a local file on an air-gapped host:
+    # sanity_check_image: /path/to/image.jpg
+    tasks:
+        # Fast, human-eyeballed smoke test: runs the built-in VLM prompts
+        # against one image and saves the sample responses to
+        # sanity_check.json. No pass/fail -> read the responses to confirm the
+        # quantized model still describes the image coherently.
+        sanity_check: null
+output_dir: output/qwen3_vl_4b_sanity_check
+quantization:
+    outlier_reduction:
+        algorithm: QuaRot
+        online: false
+    pipeline:
+        - outlier_reduction
+        - ptq
+    ptq:
+        algorithm: Gptq
+        dataset_name: wikitext
+        num_samples: 64
+w_qconfig:
+    language:
+        n_bits: 4
+        group_size: 64
+        offset_enabled: true
+        is_two_power: false
+        bit_options:
+            - 2
+            - 3
+            - 4
+    vision:
+        n_bits: 8
+        group_size: null
+        offset_enabled: false
+        is_two_power: false
+        bit_options:
+            - 4
+            - 8
+a_qconfig:
+    language:
+        n_bits: 8
+        group_size: 64
+        offset_enabled: false
+        is_two_power: true
+        bit_options:
+            - 8
+    vision:
+        n_bits: 8
+        group_size: 64
+        offset_enabled: false
+        is_two_power: true
+        bit_options:
+            - 8

@@ -1,0 +1,31 @@
+# Copyright (c) 2025, Kinara, Inc. All rights reserved.
+# Copyright 2025-2026 NXP
+#
+# License: LA_OPT_Online Code Hosting NXP_Software_License
+# See the LICENSE for more details.
+#
+# NXP Proprietary. This software is owned or controlled by NXP and may only be used strictly
+# in accordance with the applicable license terms. By expressly accepting
+# such terms or by downloading, installing, activating and/or otherwise using
+# the software, you are agreeing that you have read, and that you agree to
+# comply with and are bound by, such license terms. If you do not agree to be
+# bound by the applicable license terms, then you may not retain, install,
+# activate or otherwise use the software.
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ..base import Algorithm
+
+if TYPE_CHECKING:
+    from FlexQuant.config import Config
+    from FlexQuant.interfaces import ModuleInterface
+
+
+class OutlierReduction(Algorithm):
+    def __init__(self, config: Config):
+        super().__init__()
+        self.config = config.quantization.outlier_reduction
+
+    def forward(self, interface: ModuleInterface, **kwargs) -> ModuleInterface:
+        raise NotImplementedError

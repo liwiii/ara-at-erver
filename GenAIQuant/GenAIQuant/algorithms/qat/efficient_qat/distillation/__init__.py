@@ -1,0 +1,37 @@
+# Copyright 2026 NXP
+#
+# License: LA_OPT_Online Code Hosting NXP_Software_License
+# See the LICENSE for more details.
+#
+# NXP Proprietary. This software is owned or controlled by NXP and may only be used strictly
+# in accordance with the applicable license terms. By expressly accepting
+# such terms or by downloading, installing, activating and/or otherwise using
+# the software, you are agreeing that you have read, and that you agree to
+# comply with and are bound by, such license terms. If you do not agree to be
+# bound by the applicable license terms, then you may not retain, install,
+# activate or otherwise use the software.
+
+from .afd import (
+    AFDSelection,
+    afd_feature_loss,
+    select_afd_layers,
+)
+from .config import DistillConfig
+from .eakld import (
+    EAKLDOutput,
+    eakld_loss,
+)
+from .teacher import load_teacher, teacher_forward
+from .trainer import DistillationTrainer
+
+__all__ = [
+    "AFDSelection",
+    "DistillConfig",
+    "DistillationTrainer",
+    "EAKLDOutput",
+    "afd_feature_loss",
+    "eakld_loss",
+    "load_teacher",
+    "select_afd_layers",
+    "teacher_forward",
+]
