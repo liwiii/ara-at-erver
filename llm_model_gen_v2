@@ -138,7 +138,11 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--num_of_cores", type=int, default=1, help="Concurrent split builds (0 = CPU count)")
     parser.add_argument("--skip-model-conversion", action="store_true", help="Reuse mode 1 output for mode 5")
+    parser.add_argument("--refresh-fp32-splits", action="store_true",
+                        help="Mode 3: regenerate FP32 decoder graphs using existing split weights")
     args = parser.parse_args()
+    if args.refresh_fp32_splits and args.mode != 3:
+        parser.error("--refresh-fp32-splits requires --mode 3")
     cfg = load_config(args.config.resolve())
     # Keep SDK scratch files on the project volume. The shared /tmp is quota-limited.
     scratch = Path(cfg["out"]) / ".tmp"
@@ -165,15 +169,20 @@ def main():
         cfg = load_config(out / "kinara_run_config.yaml")
         if Path(cfg["original_model_repo"]) != model:
             raise ValueError("Run config and checkpoint do not match")
-    checkpoint(Path(cfg["model_repo"]))
+    if not args.refresh_fp32_splits:
+        checkpoint(Path(cfg["model_repo"]))
     if args.mode in (2, 3, 5):
         # Caffe's generated protobuf files require the Python runtime. Isolate
         # this setting and the large ONNX graph from the export process.
         split_config = out / "kinara_run_config.yaml" if args.mode == 5 else args.config.resolve()
         command = [sys.executable, SDK / "utils/qwen3_vl_4b/vision_encoder/convert.py", split_config]
+        if args.refresh_fp32_splits:
+            command.append("--refresh-fp32-splits")
         if args.mode == 5:
             command.append("--vision-only")
         subprocess.run(command, env={**os.environ, "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python"}, check=True)
+    if args.refresh_fp32_splits:
+        return
     paths = split_files(cfg, vision_only=args.mode == 5, include_vision=args.mode != 6)
     if args.mode == 3:
         print(f"Generated {len(paths)} split configurations")
