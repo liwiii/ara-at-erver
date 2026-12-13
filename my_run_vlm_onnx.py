@@ -11,8 +11,11 @@ from transformers.models.qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLModel,
     Qwen3VLTextRotaryEmbedding,
 )
+# import ipdb
 
-import ipdb
+# 以下两个参数需要手工设置下，一个是参与测试的序号，一个是指定最长的decode长度
+CASES = (108,)
+DECODE_STEPS = 512
 
 PROJ_HOME = Path("/ve-remi-dmz-dmz-sh-nas01/data/xai/liwiii/my-ara-proj")
 HF_DIR = PROJ_HOME.parents[0] / "hf_models/Qwen/Qwen3-VL-4B-Instruct/"
@@ -20,11 +23,6 @@ DATA_DIR = PROJ_HOME / "whyu_mm-vet/caffe_compare/runs/20261210-013804-0vj243kj/
 ONNX_DIR = PROJ_HOME / "whyu_mm-vet/onnx_compare/"
 IMG_DIR= PROJ_HOME / "whyu_mm-vet/images/"
 DATA_JSON = PROJ_HOME / "whyu_mm-vet/mm-vet.json"
-
-#  CASES = (108, 128)
-CASES = (108,)
-
-DECODE_STEPS = 512
 
 def frame_geometry(grid, cfg):
     t, h, w = map(int, grid[0])
