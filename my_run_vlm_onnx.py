@@ -11,7 +11,7 @@ from transformers.models.qwen3_vl.modeling_qwen3_vl import (
     Qwen3VLModel,
     Qwen3VLTextRotaryEmbedding,
 )
-# import ipdb
+import ipdb
 
 # 以下两个参数需要手工设置下，一个是参与测试的序号，一个是指定最长的decode长度
 CASES = (108,)
@@ -104,7 +104,13 @@ if __name__ == "__main__":
         )
         # '<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>How many people are sitting down?<|im_end|>\n<|im_start|>assistant\n'
         with Image.open(IMG_DIR / f"v1_{ind}.jpg") as image:
-            x = proc(text=[prompt], images=[image], return_tensors="pt")
+            rgb = image.convert("RGB")
+            size = tuple(max(1, round(384 * n / max(rgb.size))) for n in rgb.size)
+            offset = tuple((384 - n) // 2 for n in size)
+            frame = Image.new("RGB", (384, 384))
+            frame.paste(rgb.resize(size, Image.Resampling.BICUBIC), offset)
+            # x = proc(text=[prompt], images=[image], return_tensors="pt")
+            x = proc(text=[prompt], images=[frame], return_tensors="pt")
             '''
             input_ids torch.Size([1, 668]) torch.int64
             attention_mask torch.Size([1, 668]) torch.int64
@@ -200,7 +206,8 @@ if __name__ == "__main__":
                 [[48, 49, 50, 51, 52, 53, 54, 55, 56, 57]]])
         '''
         cos, sin = rotary(
-                torch.empty((), dtype=torch.bfloat16), torch.cat((pos, future), dim=-1)
+                torch.empty((), dtype=torch.bfloat16),
+                torch.cat((pos, future), dim=-1)
         )
         # shape is torch.Size([1, 678, 128])
         rope = torch.cat((cos, sin), dim=-1)[0].float().numpy()
@@ -218,6 +225,7 @@ if __name__ == "__main__":
         float32 (2604, 1536)
         '''
         vision_res = vision_net.run(list(vision_outputs), vision_feeds)
+        # ipdb.set_trace()
         '''
         输出：
         dict_keys(['image_embeds', 'deepstack_0', 'deepstack_1', 'deepstack_2'])
