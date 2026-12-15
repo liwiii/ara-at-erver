@@ -293,4 +293,19 @@ if __name__ == "__main__":
         # 统计结果
         logits = np.stack(scores)  # (DECODE_STEPS+1, 151936)
         ids = logits.argmax(axis=1)
-        docded_text = proc.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        decoded_text = proc.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        print(f"Resuts for index {ind}")
+        print(ids)
+        print(decoded_text)
+        '''
+        ref: onnx output:
+        [ 28715    389    279   2168   3897     11   1052    525   3070  19789
+           1251    334  11699   1495    382     12   1527  28820    883    374
+          46313    389    279  26148     11  36063    624     12    362  14650
+           5220    320  14282    264  92461    476  28098      8    374  48348
+            916   1435     11   1083  46313    389    279  26148     11    438
+           1340    374   9963    806   1424    323   7952    311    387  45827
+            476  68030   1435    382  20629   7775    525  46313    389    279
+           1852  26148     11    773    279   2790   1372    315   1251  11699
+           1495    374   3070     17    334     13 151645]
+        '''
